@@ -2581,8 +2581,15 @@ def extract_blade(path: Path) -> dict:
     return {"nodes": nodes, "edges": edges}
 
 
+_DART_KW = frozenset({
+    "if", "for", "while", "switch", "catch", "return", "assert", "throw",
+    "new", "super", "this", "else", "try", "finally", "await", "yield",
+    "case", "default", "in", "is", "as", "break", "continue", "do",
+})
+
+
 def extract_dart(path: Path) -> dict:
-    """Extract classes, mixins, functions, imports, and calls from a .dart file using regex."""
+    """Extract classes, mixins, enums, extensions, functions, imports, and exports from .dart files."""
     try:
         src = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
@@ -2594,42 +2601,157 @@ def extract_dart(path: Path) -> dict:
     edges = []
     defined: set[str] = set()
 
-    # Classes and mixins
-    for m in re.finditer(r"^\s*(?:abstract\s+)?(?:class|mixin)\s+(\w+)", src, re.MULTILINE):
-        nid = _make_id(str(path), m.group(1))
-        if nid not in defined:
-            nodes.append({"id": nid, "label": m.group(1), "file_type": "code",
-                          "source_file": str(path), "source_location": None})
-            edges.append({"source": file_nid, "target": nid, "relation": "defines",
-                          "confidence": "EXTRACTED", "confidence_score": 1.0,
-                          "source_file": str(path), "source_location": None, "weight": 1.0})
-            defined.add(nid)
-
-    # Top-level and member functions/methods
-    for m in re.finditer(r"^\s*(?:static\s+|async\s+)?(?:\w+\s+)+(\w+)\s*\(", src, re.MULTILINE):
+    # Classes, mixins, enums, extensions
+    for m in re.finditer(
+        r"^\s*(?:abstract\s+)?(?:class|mixin|enum|extension)\s+(\w+)",
+        src, re.MULTILINE,
+    ):
         name = m.group(1)
-        if name in {"if", "for", "while", "switch", "catch", "return"}:
-            continue
+        line = src.count("\n", 0, m.start()) + 1
         nid = _make_id(str(path), name)
         if nid not in defined:
             nodes.append({"id": nid, "label": name, "file_type": "code",
-                          "source_file": str(path), "source_location": None})
+                          "source_file": str(path), "source_location": f"L{line}"})
             edges.append({"source": file_nid, "target": nid, "relation": "defines",
                           "confidence": "EXTRACTED", "confidence_score": 1.0,
-                          "source_file": str(path), "source_location": None, "weight": 1.0})
+                          "source_file": str(path), "source_location": f"L{line}",
+                          "weight": 1.0})
             defined.add(nid)
 
-    # import 'package:...' or import '...'
-    for m in re.finditer(r"""^import\s+['"]([^'"]+)['"]""", src, re.MULTILINE):
-        pkg = m.group(1)
+    # Top-level and member functions/methods
+    for m in re.finditer(
+        r"^\s*(?:(?:static|async|external|factory|get|set|operator)\s+)*(?:\w+\s+)+(\w+)\s*\(",
+        src, re.MULTILINE,
+    ):
+        name = m.group(1)
+        if name in _DART_KW:
+            continue
+        line = src.count("\n", 0, m.start()) + 1
+        nid = _make_id(str(path), name)
+        if nid not in defined:
+            nodes.append({"id": nid, "label": name, "file_type": "code",
+                          "source_file": str(path), "source_location": f"L{line}"})
+            edges.append({"source": file_nid, "target": nid, "relation": "defines",
+                          "confidence": "EXTRACTED", "confidence_score": 1.0,
+                          "source_file": str(path), "source_location": f"L{line}",
+                          "weight": 1.0})
+            defined.add(nid)
+
+    # import / export directives
+    for m in re.finditer(r"""^(import|export)\s+['"]([^'"]+)['"]""", src, re.MULTILINE):
+        keyword, pkg = m.group(1), m.group(2)
+        relation = "imports" if keyword == "import" else "exports"
+        line = src.count("\n", 0, m.start()) + 1
         tgt_nid = _make_id(pkg)
         if tgt_nid not in defined:
             nodes.append({"id": tgt_nid, "label": pkg, "file_type": "code",
                           "source_file": str(path), "source_location": None})
             defined.add(tgt_nid)
+        edges.append({"source": file_nid, "target": tgt_nid, "relation": relation,
+                      "confidence": "EXTRACTED", "confidence_score": 1.0,
+                      "source_file": str(path), "source_location": f"L{line}",
+                      "weight": 1.0})
+
+    return {"nodes": nodes, "edges": edges}
+
+
+def extract_jsp(path: Path) -> dict:
+    """Extract page imports, taglib directives, include directives, declarations, and custom tags from .jsp files."""
+    try:
+        src = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return {"error": f"cannot read {path}"}
+
+    file_nid = _make_id(str(path))
+    nodes = [{"id": file_nid, "label": path.name, "file_type": "code",
+              "source_file": str(path), "source_location": None}]
+    edges = []
+    defined: set[str] = set()
+
+    def _line(pos: int) -> str:
+        return f"L{src.count(chr(10), 0, pos) + 1}"
+
+    # <%@ page import="a.b.C, a.b.D" %> — one or more comma-separated class names
+    for m in re.finditer(r'<%@\s*page\b[^%]*\bimport="([^"]+)"', src, re.DOTALL):
+        for cls in re.split(r"[\s,]+", m.group(1)):
+            cls = cls.strip()
+            if not cls:
+                continue
+            tgt_nid = _make_id(cls)
+            if tgt_nid not in defined:
+                nodes.append({"id": tgt_nid, "label": cls, "file_type": "code",
+                              "source_file": str(path), "source_location": None})
+                defined.add(tgt_nid)
+            edges.append({"source": file_nid, "target": tgt_nid, "relation": "imports",
+                          "confidence": "EXTRACTED", "confidence_score": 1.0,
+                          "source_file": str(path), "source_location": _line(m.start()),
+                          "weight": 1.0})
+
+    # <%@ taglib uri="..." prefix="..." %>
+    for m in re.finditer(
+        r'<%@\s*taglib\b[^%]*\buri="([^"]+)"[^%]*\bprefix="([^"]+)"',
+        src, re.DOTALL,
+    ):
+        uri, prefix = m.group(1), m.group(2)
+        label = f"{prefix} ({uri})"
+        tgt_nid = _make_id(uri)
+        if tgt_nid not in defined:
+            nodes.append({"id": tgt_nid, "label": label, "file_type": "code",
+                          "source_file": str(path), "source_location": None})
+            defined.add(tgt_nid)
         edges.append({"source": file_nid, "target": tgt_nid, "relation": "imports",
                       "confidence": "EXTRACTED", "confidence_score": 1.0,
-                      "source_file": str(path), "source_location": None, "weight": 1.0})
+                      "source_file": str(path), "source_location": _line(m.start()),
+                      "weight": 1.0})
+
+    # <%@ include file="..." %>
+    for m in re.finditer(r'<%@\s*include\b[^%]*\bfile="([^"]+)"', src, re.DOTALL):
+        inc = m.group(1)
+        tgt_nid = _make_id(str(path.parent / inc))
+        if tgt_nid not in defined:
+            nodes.append({"id": tgt_nid, "label": inc, "file_type": "code",
+                          "source_file": str(path), "source_location": None})
+            defined.add(tgt_nid)
+        edges.append({"source": file_nid, "target": tgt_nid, "relation": "imports",
+                      "confidence": "EXTRACTED", "confidence_score": 1.0,
+                      "source_file": str(path), "source_location": _line(m.start()),
+                      "weight": 1.0})
+
+    # <%! ... %> — JSP declarations (class-level Java code; extract method names)
+    for dm in re.finditer(r"<%!(.*?)%>", src, re.DOTALL):
+        decl_src = dm.group(1)
+        decl_start = dm.start()
+        for mm in re.finditer(r"(?:\w+\s+)+(\w+)\s*\(", decl_src):
+            name = mm.group(1)
+            if name in {"if", "for", "while", "switch", "catch", "return", "new", "super", "this"}:
+                continue
+            nid = _make_id(str(path), name)
+            if nid not in defined:
+                abs_pos = decl_start + mm.start()
+                nodes.append({"id": nid, "label": name, "file_type": "code",
+                              "source_file": str(path), "source_location": _line(abs_pos)})
+                edges.append({"source": file_nid, "target": nid, "relation": "defines",
+                              "confidence": "EXTRACTED", "confidence_score": 1.0,
+                              "source_file": str(path), "source_location": _line(abs_pos),
+                              "weight": 1.0})
+                defined.add(nid)
+
+    # Custom JSP tags: <prefix:tagname ...>
+    seen_tags: set[str] = set()
+    for m in re.finditer(r"<([a-zA-Z][\w]*:[a-zA-Z][\w-]*)", src):
+        tag = m.group(1)
+        if tag in seen_tags:
+            continue
+        seen_tags.add(tag)
+        tgt_nid = _make_id(tag)
+        if tgt_nid not in defined:
+            nodes.append({"id": tgt_nid, "label": tag, "file_type": "code",
+                          "source_file": str(path), "source_location": None})
+            defined.add(tgt_nid)
+        edges.append({"source": file_nid, "target": tgt_nid, "relation": "uses",
+                      "confidence": "EXTRACTED", "confidence_score": 1.0,
+                      "source_file": str(path), "source_location": _line(m.start()),
+                      "weight": 1.0})
 
     return {"nodes": nodes, "edges": edges}
 
@@ -6193,6 +6315,7 @@ _DISPATCH: dict[str, Any] = {
     ".svelte": extract_svelte,
     ".astro": extract_astro,
     ".dart": extract_dart,
+    ".jsp": extract_jsp,
     ".v": extract_verilog,
     ".sv": extract_verilog,
     ".sql": extract_sql,
