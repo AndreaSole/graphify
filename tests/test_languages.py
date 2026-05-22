@@ -1,4 +1,4 @@
-"""Tests for language extractors: Java, C, C++, Ruby, C#, Kotlin, Scala, PHP, Swift, Go, Julia, Fortran, JS/TS."""
+"""Tests for language extractors: Java, C, C++, Ruby, C#, Kotlin, Scala, PHP, Swift, Go, Julia, Fortran, JS/TS, Dart."""
 from __future__ import annotations
 from pathlib import Path
 import pytest
@@ -6,7 +6,7 @@ from graphify.extract import (
     extract_java, extract_c, extract_cpp, extract_ruby,
     extract_csharp, extract_kotlin, extract_scala, extract_php,
     extract_swift, extract_go, extract_julia, extract_js, extract_fortran,
-    extract_groovy,
+    extract_groovy, extract_dart,
 )
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -988,3 +988,48 @@ def test_groovy_spock_no_dangling_edges():
     node_ids = {n["id"] for n in r["nodes"]}
     for e in r["edges"]:
         assert e["source"] in node_ids
+
+
+# ── Dart ──────────────────────────────────────────────────────────────────────
+
+def test_dart_no_error():
+    r = extract_dart(FIXTURES / "sample.dart")
+    assert "error" not in r
+
+def test_dart_finds_class():
+    r = extract_dart(FIXTURES / "sample.dart")
+    assert "Animal" in _labels(r)
+
+def test_dart_finds_abstract_class():
+    r = extract_dart(FIXTURES / "sample.dart")
+    assert "Shape" in _labels(r)
+
+def test_dart_finds_mixin():
+    r = extract_dart(FIXTURES / "sample.dart")
+    assert "Flyable" in _labels(r)
+
+def test_dart_finds_enum():
+    r = extract_dart(FIXTURES / "sample.dart")
+    assert "Color" in _labels(r)
+
+def test_dart_finds_named_extension():
+    r = extract_dart(FIXTURES / "sample.dart")
+    assert "StringUtils" in _labels(r)
+
+def test_dart_skips_unnamed_extension_on_keyword():
+    # `extension on int {}` must NOT produce a bogus "on" node
+    r = extract_dart(FIXTURES / "sample.dart")
+    assert "on" not in _labels(r)
+
+def test_dart_skips_extension_type_keyword():
+    # `extension type Meters(...)` must NOT produce a bogus "type" node
+    r = extract_dart(FIXTURES / "sample.dart")
+    assert "type" not in _labels(r)
+
+def test_dart_imports():
+    r = extract_dart(FIXTURES / "sample.dart")
+    assert "imports" in _relations(r)
+
+def test_dart_exports():
+    r = extract_dart(FIXTURES / "sample.dart")
+    assert "exports" in _relations(r)

@@ -2602,8 +2602,10 @@ def extract_dart(path: Path) -> dict:
     defined: set[str] = set()
 
     # Classes, mixins, enums, extensions
+    # Negative lookahead skips keyword tokens that appear directly after `extension`:
+    # `extension on String {}` would yield "on"; `extension type Id()` would yield "type".
     for m in re.finditer(
-        r"^\s*(?:abstract\s+)?(?:class|mixin|enum|extension)\s+(\w+)",
+        r"^\s*(?:abstract\s+)?(?:class|mixin|enum|extension)\s+(?!on\b|type\b)(\w+)",
         src, re.MULTILINE,
     ):
         name = m.group(1)
